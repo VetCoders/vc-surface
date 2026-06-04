@@ -1,4 +1,4 @@
-.PHONY: all fmt build check test docs servedocs
+.PHONY: all fmt build check test docs servedocs icons release release-local release-install info-certs
 
 all: build
 
@@ -18,6 +18,21 @@ build:
 	cargo build $(BUILD_OPTS) -p wezterm-gui
 	cargo build $(BUILD_OPTS) -p wezterm-mux-server
 	cargo build $(BUILD_OPTS) -p strip-ansi-escapes
+
+icons:
+	assets/icon/update.sh
+
+release:
+	zsh -ic 'bash scripts/build-vc-terminal-release.sh'
+
+release-local:
+	zsh -ic 'bash scripts/build-vc-terminal-release.sh --no-notarize'
+
+release-install:
+	zsh -ic 'bash scripts/build-vc-terminal-release.sh --install'
+
+info-certs:
+	security find-identity -v -p codesigning | grep -E "Developer ID|Apple Development" || true
 
 fmt:
 	cargo +nightly fmt
