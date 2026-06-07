@@ -43,6 +43,15 @@ def _emit(payload: dict[str, Any]) -> int:
 def _normalize_run(run: dict[str, Any] | None) -> dict[str, Any] | None:
     if not run:
         return None
+    lifecycle = run.get("lifecycle")
+    if not isinstance(lifecycle, dict):
+        lifecycle = {
+            "await": run.get("state") not in _final_states(),
+            "inspect": True,
+            "stop": run.get("state") not in _final_states(),
+            "cancel": run.get("state") not in _final_states(),
+            "resume": run.get("state") in _final_states(),
+        }
     return {
         "run_id": run.get("run_id", ""),
         "agent": run.get("agent", "unknown"),
@@ -63,11 +72,11 @@ def _normalize_run(run: dict[str, Any] | None) -> dict[str, Any] | None:
         "artifact_gate": run.get("artifact_gate", ""),
         "failure_card": run.get("failure_card"),
         "lifecycle": {
-            "await": run.get("state") not in _final_states(),
-            "inspect": True,
-            "stop": run.get("state") not in _final_states(),
-            "cancel": run.get("state") not in _final_states(),
-            "resume": run.get("state") in _final_states(),
+            "await": lifecycle.get("await") is True,
+            "inspect": lifecycle.get("inspect") is not False,
+            "stop": lifecycle.get("stop") is True,
+            "cancel": lifecycle.get("cancel") is True,
+            "resume": lifecycle.get("resume") is True,
         },
     }
 

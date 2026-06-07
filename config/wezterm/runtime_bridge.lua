@@ -113,6 +113,16 @@ local function normalize_state(run)
 end
 
 local function lifecycle_actions(run)
+  if type((run or {}).lifecycle) == 'table' then
+    return {
+      await = run.lifecycle.await == true,
+      inspect = run.lifecycle.inspect ~= false,
+      stop = run.lifecycle.stop == true,
+      cancel = run.lifecycle.cancel == true,
+      resume = run.lifecycle.resume == true,
+    }
+  end
+
   local raw_state = tostring((run or {}).state or '')
   local state = normalize_state(run)
   local terminal = FINAL_STATES[raw_state]
@@ -185,6 +195,9 @@ function M.normalize_run(run)
     failure_card = run.failure_card,
   }
   normalized.lifecycle = lifecycle_actions(normalized)
+  if type(run.lifecycle) == 'table' then
+    normalized.lifecycle = lifecycle_actions(run)
+  end
   return normalized
 end
 

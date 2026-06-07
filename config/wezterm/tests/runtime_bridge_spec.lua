@@ -78,6 +78,24 @@ describe('runtime_bridge', function()
     assert.is_false(run.lifecycle.resume)
   end)
 
+  it('prefers owner-provided lifecycle controls over local state guesses', function()
+    local root = os.tmpname()
+    os.remove(root)
+    local control = root .. '/control_plane'
+    bridge.set_control_home(control)
+    write(
+      control .. '/runs/wflw-789.json',
+      '{"run_id":"wflw-789","agent":"codex","skill":"workflow","mode":"implement","state":"running","updated_at":"2026-06-07T13:05:20Z","health":"active","lifecycle":{"await":true,"inspect":true,"stop":false,"cancel":false,"resume":false}}'
+    )
+
+    local run = bridge.read_run 'wflw-789'
+    assert.are.equal('running', run.state)
+    assert.is_true(run.lifecycle.await)
+    assert.is_false(run.lifecycle.stop)
+    assert.is_false(run.lifecycle.cancel)
+    assert.is_false(run.lifecycle.resume)
+  end)
+
   it('merges snapshot runs into the event registry', function()
     local root = os.tmpname()
     os.remove(root)
