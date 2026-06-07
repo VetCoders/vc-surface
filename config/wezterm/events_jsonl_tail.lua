@@ -64,6 +64,12 @@ function M.parse_line(line)
     launcher_pid = p.launcher_pid,
     transcript = p.transcript,
     report = p.report,
+    updated_at = p.updated_at or evt.ts or '',
+    heartbeat_at = p.heartbeat_at,
+    liveness = p.liveness,
+    operator_state = p.operator_state,
+    artifact_gate = p.artifact_gate,
+    lifecycle = p.lifecycle,
   }
 end
 
@@ -83,6 +89,12 @@ function M.apply_update(runs, transitions, evt)
     launcher_pid = evt.launcher_pid,
     transcript = evt.transcript,
     report = evt.report,
+    updated_at = evt.updated_at,
+    heartbeat_at = evt.heartbeat_at,
+    liveness = evt.liveness,
+    operator_state = evt.operator_state,
+    artifact_gate = evt.artifact_gate,
+    lifecycle = evt.lifecycle,
   }
   if evt.state ~= prev_state then
     transitions[#transitions + 1] = {

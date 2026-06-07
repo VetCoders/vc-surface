@@ -1,4 +1,15 @@
 local wezterm = require 'wezterm'
+local script_dir = (
+  debug.getinfo(1, 'S').source:gsub('^@', ''):gsub('/[^/]+$', '')
+) .. '/'
+package.path = script_dir
+  .. '?.lua;'
+  .. script_dir
+  .. '../../config/wezterm/?.lua;'
+  .. package.path
+
+local bridge = require 'runtime_bridge'
+local commands = require 'command_surface'
 
 local M = {}
 
@@ -93,16 +104,22 @@ function M.apply(config)
 
   wezterm.on('format-tab-title', function(tab)
     local title = tab.active_pane.title
-    local run_id = tab.active_pane:get_user_vars().VC_RUN_ID
+    local vars = tab.active_pane:get_user_vars()
+    local run_id = vars.VC_RUN_ID
     if run_id and run_id ~= '' then
-      title = run_id .. ' ' .. title
+      local run = bridge.read_run(run_id)
+      local state = (run and run.state) or vars.VC_RUN_STATE or 'unknown'
+      local agent = (run and run.agent) or vars.VC_AGENT or 'agent'
+      local skill = (run and run.skill) or vars.VC_SKILL or 'task'
+      title = agent .. '/' .. skill .. ' #' .. run_id .. ' [' .. state .. ']'
     end
     return ' ' .. title .. ' '
   end)
 
   wezterm.on('update-right-status', function(window, pane)
     local vars = pane:get_user_vars()
-    local parts = { 'vc_terminal' }
+    local snapshot = bridge.read_snapshot()
+    local parts = { 'vc_terminal', tostring(#(snapshot.active_runs or {})) .. ' active' }
     if vars.VC_AGENT and vars.VC_AGENT ~= '' then
       table.insert(parts, vars.VC_AGENT)
     end
@@ -111,6 +128,8 @@ function M.apply(config)
     end
     window:set_right_status(' ' .. table.concat(parts, ' | ') .. ' ')
   end)
+
+  commands.apply()
 
   return config
 end

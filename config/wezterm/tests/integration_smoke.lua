@@ -145,6 +145,12 @@ package.loaded['wezterm'] = {
   emit = function(name, ...)
     _EVENTS[#_EVENTS + 1] = { name = name, args = { ... } }
   end,
+  read_dir = function()
+    return {}
+  end,
+  run_child_process = function()
+    return true, '{"ok":true}', ''
+  end,
   format = function(items)
     local parts = {}
     for _, it in ipairs(items or {}) do

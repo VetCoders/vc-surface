@@ -112,6 +112,9 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp -R "$REPO_ROOT/assets/shell-integration/." "$APP_BUNDLE/Contents/Resources/"
 cp -R "$REPO_ROOT/assets/shell-completion" "$APP_BUNDLE/Contents/Resources/"
 cp -R "$REPO_ROOT/assets/vc_terminal" "$APP_BUNDLE/Contents/Resources/"
+cp "$REPO_ROOT/config/wezterm/runtime_bridge.lua" "$APP_BUNDLE/Contents/Resources/vc_terminal/"
+cp "$REPO_ROOT/config/wezterm/command_surface.lua" "$APP_BUNDLE/Contents/Resources/vc_terminal/"
+chmod +x "$APP_BUNDLE/Contents/Resources/vc_terminal/vc-terminal-runtime"
 tic -xe wezterm -o "$APP_BUNDLE/Contents/Resources/terminfo" "$REPO_ROOT/termwiz/data/wezterm.terminfo"
 
 for bin in wezterm wezterm-gui wezterm-mux-server strip-ansi-escapes; do

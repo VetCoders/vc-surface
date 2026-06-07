@@ -7,12 +7,17 @@ spawn lifecycle inside the terminal:
   (running = yellow, completed = green, failed = red).
 - **Right status bar** shows live aggregate (`vc: N active | last: codex/justdo [completed]`).
 - **OS toast notification** fires once per `completed`/`failed` transition.
+- **Command palette actions** expose thin `await`, `inspect`, `stop`, `resume`,
+  and `cancel` verbs that route to the Vibecrafted runtime owner.
 - **Custom event**: `wezterm.emit('vibecrafted-state-change', transition)` for
   downstream Lua plumbing.
 
-All data is read from `~/.vibecrafted/control_plane/events.jsonl` — the
-canonical write surface owned by `vibecrafted-core`. WezTerm is a pure consumer;
-no Rust changes upstream.
+Display data is read from `~/.vibecrafted/control_plane/events.jsonl` and
+`~/.vibecrafted/control_plane/runs/<run_id>.json` — the canonical write surfaces
+owned by `vibecrafted-core`. Lifecycle verbs are executed by the bundled
+`vc-terminal-runtime` adapter, which imports `vibecrafted_core` and returns
+machine-readable JSON. WezTerm is a pure terminal surface; it does not own run
+lifecycle and does not scrape foreground processes as truth.
 
 ## Install
 
@@ -45,7 +50,8 @@ and existing wezterm behaviour is unchanged.
 | --------------------- | ------------------------------------------------------------- |
 | `update-right-status` | poll `events.jsonl`, render aggregate, fire toasts            |
 | `update-status`       | redundant poll (catches inactive windows)                     |
-| `format-tab-title`    | render per-tab title using heuristic pane→run match           |
+| `format-tab-title`    | render per-tab title from `VC_RUN_ID` vars, with legacy fallback |
+| `augment-command-palette` | expose thin lifecycle verbs through runtime owner          |
 
 Polling interval defaults to `status_update_interval = 1000` (1 s). Override:
 
@@ -57,17 +63,16 @@ require('vibecrafted').apply(config)
 ### Event format
 
 Both `kind: "state"` (current vibecrafted-core canonical) and `kind: "spawn-update"`
-(future schema in the brief) are accepted. The parser pulls `agent`, `skill`,
-`state`, `previous_state`, `exit_code`, `launcher_pid`, `transcript`, `report`,
-`session_id` from `payload`.
+are accepted. The parser pulls `agent`, `skill`, `state`, `previous_state`,
+`exit_code`, `launcher_pid`, `transcript`, `report`, `session_id`, heartbeat,
+liveness, artifact gate, and lifecycle availability from `payload`.
 
 ### Tab → run association
 
-Heuristic, not authoritative: a tab is matched to the most recent run for an
-agent if its active pane's foreground process basename matches a known agent
-name (`codex`, `claude`, `gemini`, `junie`, `qwen`), or the pane title contains
-the agent name. When `vibecrafted-core` starts emitting OSC user-vars (or a
-PID↔run_id map), this heuristic should be replaced. Tracked as B-1 follow-up.
+Authoritative path: panes expose `VC_RUN_ID`, `VC_AGENT`, `VC_SKILL`, and
+`VC_RUN_STATE` user vars from the runtime launcher/agent side. If those are not
+present, the old foreground-process/title heuristic remains as a compatibility
+fallback only.
 
 ### Custom events.jsonl path
 
@@ -104,6 +109,8 @@ so it can run without the wezterm binary in PATH.
 | --------------------------------- | -------------------------------------------------------- |
 | `vibecrafted.lua`                 | main module, exports `M.apply(config)`                   |
 | `events_jsonl_tail.lua`           | polled JSONL reader with offset + rotation handling      |
+| `runtime_bridge.lua`              | control-plane snapshot reader + runtime command adapter  |
+| `command_surface.lua`             | command palette lifecycle actions                        |
 | `tab_title.lua`                   | pure render: tab → FormatItems                           |
 | `status_bar.lua`                  | pure render: registry → FormatItems + plaintext fallback |
 | `sample-wezterm.lua`              | opinionated reference config                             |

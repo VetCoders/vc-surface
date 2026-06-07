@@ -58,6 +58,18 @@ describe('events_jsonl_tail.parse_line', function()
     assert.are.equal('justdo', evt.skill)
   end)
 
+  it('keeps runtime contract fields from state payloads', function()
+    local line =
+      '{"ts":"2026-06-07T13:03:20Z","run_id":"wflw-150317-2472","kind":"state","payload":{"agent":"codex","skill":"workflow","mode":"implement","state":"launching","session_id":"session-1","launcher_pid":123,"transcript":"/tmp/t.log","report":"/tmp/r.md","heartbeat_at":"2026-06-07T13:03:21Z","liveness":"heartbeat","operator_state":"running","artifact_gate":"pending"}}'
+    local evt = events.parse_line(line)
+    assert.is_not_nil(evt)
+    assert.are.equal('session-1', evt.session_id)
+    assert.are.equal('/tmp/t.log', evt.transcript)
+    assert.are.equal('/tmp/r.md', evt.report)
+    assert.are.equal('heartbeat', evt.liveness)
+    assert.are.equal('pending', evt.artifact_gate)
+  end)
+
   it('parses a spawn-update event (forward compat)', function()
     local line =
       '{"ts":"2026-05-24T07:35:43Z","run_id":"just-073543-46421","kind":"spawn-update","payload":{"agent":"codex","skill":"implement","mode":"terminal","state":"completed","session_id":"abc","exit_code":0,"launcher_pid":12345}}'

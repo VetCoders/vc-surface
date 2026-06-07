@@ -6,6 +6,8 @@ local script_dir = (
 package.path = script_dir .. '?.lua;' .. package.path
 
 local events = require 'events_jsonl_tail'
+local bridge = require 'runtime_bridge'
+local commands = require 'command_surface'
 local tab_title = require 'tab_title'
 local status_bar = require 'status_bar'
 
@@ -95,11 +97,22 @@ end
 
 function M.runs()
   ensure_global()
-  return wezterm.GLOBAL[events.GLOBAL_RUNS_KEY]
+  local runs = wezterm.GLOBAL[events.GLOBAL_RUNS_KEY]
+  runs = bridge.merge_snapshot_runs(runs)
+  wezterm.GLOBAL[events.GLOBAL_RUNS_KEY] = runs
+  return runs
 end
 
 function M.set_events_path(p)
   events.set_path(p)
+end
+
+function M.set_control_home(p)
+  bridge.set_control_home(p)
+end
+
+function M.set_runtime_cli(p)
+  bridge.set_runtime_cli(p)
 end
 
 function M.apply(config)
@@ -109,10 +122,12 @@ function M.apply(config)
     config.status_update_interval = 1000
   end
 
+  commands.apply()
+
   wezterm.on('update-right-status', function(window, _pane)
     M.poll_now()
     process_transitions(window)
-    local runs = wezterm.GLOBAL[events.GLOBAL_RUNS_KEY] or {}
+    local runs = M.runs()
     local ok, rendered = pcall(status_bar.render, runs)
     if ok and window and window.set_right_status then
       window:set_right_status(wezterm.format(rendered))
@@ -128,6 +143,8 @@ function M.apply(config)
     'format-tab-title',
     function(tab, _tabs, _panes, _cfg, _hover, max_width)
       local runs = wezterm.GLOBAL[events.GLOBAL_RUNS_KEY] or {}
+      runs = bridge.merge_snapshot_runs(runs)
+      wezterm.GLOBAL[events.GLOBAL_RUNS_KEY] = runs
       local ok, rendered = pcall(tab_title.render, tab, max_width, runs)
       if ok and rendered then
         return rendered
@@ -141,6 +158,8 @@ function M.apply(config)
 end
 
 M._events = events
+M._bridge = bridge
+M._commands = commands
 M._tab_title = tab_title
 M._status_bar = status_bar
 
