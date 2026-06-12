@@ -13,6 +13,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 DIST_DIR="${DIST_DIR:-$REPO_ROOT/dist}"
 APP_NAME="vc_terminal"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
+FRAMEWORKS_DIR="$APP_BUNDLE/Contents/Frameworks"
 DMG_DIR="${DMG_DIR:-$HOME/Libraxis/vc-runtime/releases/dmg}"
 DMG_PATH="${DMG_PATH:-$DMG_DIR/$APP_NAME.dmg}"
 KEYS="${KEYS:-$HOME/.keys}"
@@ -76,11 +77,114 @@ require_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "$1 missing"
 }
 
+is_macho() {
+  file "$1" 2>/dev/null | grep -q 'Mach-O'
+}
+
+is_system_load() {
+  case "$1" in
+    /usr/lib/*|/System/Library/*|@executable_path/*|@loader_path/*|@rpath/*)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+resolve_dylib() {
+  local dep="$1"
+  if [[ -e "$dep" ]]; then
+    printf '%s\n' "$dep"
+    return 0
+  fi
+
+  local match
+  match="$(compgen -G "$dep" | head -n1 || true)"
+  if [[ -n "$match" && -e "$match" ]]; then
+    printf '%s\n' "$match"
+    return 0
+  fi
+
+  return 1
+}
+
+load_path_for() {
+  local consumer="$1" base="$2"
+  case "$consumer" in
+    "$FRAMEWORKS_DIR"/*) printf '@loader_path/%s\n' "$base" ;;
+    *) printf '@executable_path/../Frameworks/%s\n' "$base" ;;
+  esac
+}
+
+copy_and_rewrite_external_dylibs() {
+  log "Bundling non-system Mach-O dependencies"
+  mkdir -p "$FRAMEWORKS_DIR"
+
+  local queue=()
+  local file dep resolved base dest load_path
+  while IFS= read -r -d '' file; do
+    queue+=("$file")
+  done < <(find "$APP_BUNDLE/Contents/MacOS" -type f -perm -111 -print0)
+
+  local idx=0
+  while (( idx < ${#queue[@]} )); do
+    file="${queue[$idx]}"
+    idx=$((idx + 1))
+    is_macho "$file" || continue
+
+    while IFS= read -r dep; do
+      [[ -n "$dep" ]] || continue
+      is_system_load "$dep" && continue
+
+      resolved="$(resolve_dylib "$dep")" \
+        || die "cannot resolve non-system dylib '$dep' referenced by $file"
+      base="$(basename "$resolved")"
+      dest="$FRAMEWORKS_DIR/$base"
+      if [[ ! -e "$dest" ]]; then
+        cp "$resolved" "$dest"
+        chmod u+w "$dest"
+        if is_macho "$dest"; then
+          install_name_tool -id "@rpath/$base" "$dest" 2>/dev/null || true
+          queue+=("$dest")
+        fi
+        ok "bundled dylib: $base"
+      fi
+
+      load_path="$(load_path_for "$file" "$base")"
+      install_name_tool -change "$dep" "$load_path" "$file" \
+        || die "failed to rewrite $dep in $file"
+    done < <(otool -L "$file" | awk 'NR > 1 {print $1}')
+  done
+}
+
+assert_no_unbundled_dylibs() {
+  log "Validating Mach-O dependency portability"
+  local failed=0 file dep
+  while IFS= read -r -d '' file; do
+    is_macho "$file" || continue
+    while IFS= read -r dep; do
+      [[ -n "$dep" ]] || continue
+      if is_system_load "$dep"; then
+        continue
+      fi
+      printf '%s still references non-system dylib: %s\n' "$file" "$dep" >&2
+      failed=1
+    done < <(otool -L "$file" | awk 'NR > 1 {print $1}')
+  done < <(find "$APP_BUNDLE/Contents/MacOS" "$FRAMEWORKS_DIR" -type f -print0 2>/dev/null)
+
+  (( failed == 0 )) || die "non-portable dylib references remain"
+  ok "no unbundled Homebrew/MacPorts dylib references"
+}
+
 log "Pre-flight checks"
 [[ "$(uname -s)" == "Darwin" ]] || die "macOS release pipeline must run on Darwin"
 require_cmd cargo
 require_cmd codesign
+require_cmd file
 require_cmd hdiutil
+require_cmd install_name_tool
+require_cmd otool
 require_cmd xcrun
 require_cmd tic
 [[ -f "$REPO_ROOT/assets/macos/WezTerm.app/Contents/Info.plist" ]] || die "macOS bundle skeleton missing"
@@ -108,7 +212,7 @@ log "Laying out $APP_NAME.app"
 rm -rf "$APP_BUNDLE"
 cp -R "$REPO_ROOT/assets/macos/WezTerm.app" "$APP_BUNDLE"
 rm -f "$APP_BUNDLE"/*.dylib
-mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources" "$FRAMEWORKS_DIR"
 cp -R "$REPO_ROOT/assets/shell-integration/." "$APP_BUNDLE/Contents/Resources/"
 cp -R "$REPO_ROOT/assets/shell-completion" "$APP_BUNDLE/Contents/Resources/"
 cp -R "$REPO_ROOT/assets/vc_terminal" "$APP_BUNDLE/Contents/Resources/"
@@ -122,6 +226,9 @@ for bin in wezterm wezterm-gui wezterm-mux-server strip-ansi-escapes; do
   [[ -x "$src" ]] || die "missing release binary $src"
   cp "$src" "$APP_BUNDLE/Contents/MacOS/$bin"
 done
+
+copy_and_rewrite_external_dylibs
+assert_no_unbundled_dylibs
 
 APP_VERSION="$(git -C "$REPO_ROOT" -c core.abbrev=8 show -s --format=%cd-%h --date=format:%Y%m%d-%H%M%S)"
 BUILD_NUMBER="$(git -C "$REPO_ROOT" rev-list --count HEAD)"
@@ -139,6 +246,14 @@ plist_set_string "$plist" VCTerminalBuildDate "$BUILD_DATE"
 ok "bundle: $APP_BUNDLE"
 
 log "Signing executables and app"
+find "$FRAMEWORKS_DIR" -type f -name '*.dylib' -print0 |
+  while IFS= read -r -d '' file; do
+    codesign --force \
+      --options runtime \
+      --sign "$SIGNING_IDENTITY" \
+      --timestamp \
+      "$file"
+  done
 find "$APP_BUNDLE/Contents/MacOS" -type f -perm -111 -print0 |
   while IFS= read -r -d '' file; do
     codesign --force \

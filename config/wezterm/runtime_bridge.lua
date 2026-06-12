@@ -3,11 +3,9 @@ local wezterm = require 'wezterm'
 local M = {}
 
 local HOME = os.getenv 'HOME' or ''
+local SCRIPT_DIR = debug.getinfo(1, 'S').source:gsub('^@', ''):gsub('/[^/]+$', '')
 local DEFAULT_CONTROL_HOME = (os.getenv 'VIBECRAFTED_HOME' or (HOME .. '/.vibecrafted'))
   .. '/control_plane'
-local DEFAULT_RUNTIME_CLI = (
-  debug.getinfo(1, 'S').source:gsub('^@', ''):gsub('/[^/]+$', '')
-) .. '/../../assets/vc_terminal/vc-terminal-runtime'
 
 local ACTIVE_STATES = {
   active = true,
@@ -64,6 +62,16 @@ local function read_file(path)
   f:close()
   return body
 end
+
+local function default_runtime_cli_for_dir(script_dir)
+  local sibling = script_dir .. '/vc-terminal-runtime'
+  if read_file(sibling) then
+    return sibling
+  end
+  return script_dir .. '/../../assets/vc_terminal/vc-terminal-runtime'
+end
+
+local DEFAULT_RUNTIME_CLI = default_runtime_cli_for_dir(SCRIPT_DIR)
 
 local function read_json(path)
   local body = read_file(path)
@@ -159,6 +167,10 @@ end
 
 function M.runtime_cli()
   return runtime_cli()
+end
+
+function M.default_runtime_cli_for_dir(path)
+  return default_runtime_cli_for_dir(path)
 end
 
 function M.normalize_run(run)

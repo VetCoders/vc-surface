@@ -119,4 +119,24 @@ describe('runtime_bridge', function()
     assert.are.equal('/tmp/vc-terminal-runtime', commands[#commands][1])
     assert.are.equal('inspect', commands[#commands][2])
   end)
+
+  it('prefers bundled sibling runtime helper inside app resources', function()
+    local root = os.tmpname()
+    os.remove(root)
+    os.execute('mkdir -p ' .. string.format('%q', root))
+    write(root .. '/vc-terminal-runtime', '#!/usr/bin/env python3\n')
+
+    assert.are.equal(root .. '/vc-terminal-runtime', bridge.default_runtime_cli_for_dir(root))
+  end)
+
+  it('falls back to repo asset helper when running from config tree', function()
+    local root = os.tmpname()
+    os.remove(root)
+    os.execute('mkdir -p ' .. string.format('%q', root))
+
+    assert.are.equal(
+      root .. '/../../assets/vc_terminal/vc-terminal-runtime',
+      bridge.default_runtime_cli_for_dir(root)
+    )
+  end)
 end)
