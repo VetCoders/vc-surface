@@ -51,18 +51,11 @@ local function send_runtime_command(pane, verb, run_id)
   pane:send_text(line)
 end
 
-local function prompt_for_run_id(verb)
-  return wezterm.action.PromptInputLine {
-    description = 'vc_terminal ' .. verb .. ' <run_id>',
-    prompt = 'run_id> ',
-    action = wezterm.action_callback(function(window, pane, line)
-      if line and line:gsub('%s+', '') ~= '' then
-        send_runtime_command(pane, verb, line:gsub('^%s+', ''):gsub('%s+$', ''))
-      else
-        toast(window, 'vc_terminal', verb .. ' cancelled')
-      end
-    end),
-  }
+local function lifecycle_allowed(run, verb)
+  if verb == 'inspect' then
+    return true
+  end
+  return run.lifecycle and run.lifecycle[verb] == true
 end
 
 local function recent_selector(verb)
@@ -70,13 +63,19 @@ local function recent_selector(verb)
     local snapshot = bridge.read_snapshot()
     local choices = {}
     for _, run in ipairs(snapshot.recent_runs or {}) do
-      choices[#choices + 1] = {
-        id = run.run_id,
-        label = run_label(run),
-      }
+      if lifecycle_allowed(run, verb) then
+        choices[#choices + 1] = {
+          id = run.run_id,
+          label = run_label(run),
+        }
+      end
     end
     if #choices == 0 then
-      toast(window, 'vc_terminal', 'No recent Vibecrafted runs found')
+      toast(
+        window,
+        'vc_terminal',
+        'No recent Vibecrafted runs allow ' .. verb
+      )
       return
     end
     window:perform_action(
@@ -95,14 +94,14 @@ local function recent_selector(verb)
   end)
 end
 
-local function palette_entry(brief, verb, run_id, icon)
+local function palette_entry(brief, verb, run_id, icon, explicit_action)
   local action
-  if run_id then
+  if explicit_action then
+    action = explicit_action
+  elseif run_id then
     action = wezterm.action_callback(function(_, pane)
       send_runtime_command(pane, verb, run_id)
     end)
-  else
-    action = prompt_for_run_id(verb)
   end
   return {
     brief = brief,
@@ -131,7 +130,13 @@ function M.palette_entries(_window, pane)
         current_run.run_id
       )
     else
-      entries[#entries + 1] = palette_entry('vc_terminal: ' .. verb .. ' run...', verb)
+      entries[#entries + 1] = palette_entry(
+        'vc_terminal: ' .. verb .. ' recent run...',
+        verb,
+        nil,
+        nil,
+        recent_selector(verb)
+      )
     end
   end
 

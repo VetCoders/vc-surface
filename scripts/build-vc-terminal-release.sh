@@ -19,11 +19,17 @@ DMG_PATH="${DMG_PATH:-$DMG_DIR/$APP_NAME.dmg}"
 KEYS="${KEYS:-$HOME/.keys}"
 NOTARY_ENV="$KEYS/.notary.env"
 SIGNING_IDENTITY_FILE="$KEYS/signing-identity.txt"
+CERT_P12="$KEYS/Certificates.p12"
+CERT_PASSWORD_FILE="$KEYS/cert_password.txt"
 ENTITLEMENTS="$REPO_ROOT/ci/macos-entitlement.plist"
 DO_NOTARIZE=1
 DO_INSTALL=0
 DO_CLEAN=0
 DO_BUILD=1
+SIGNING_KEYCHAIN=""
+TEMP_KEYCHAIN_PATH=""
+ORIGINAL_DEFAULT_KEYCHAIN=""
+CODESIGN_KEYCHAIN_ARGS=()
 
 for arg in "$@"; do
   case "$arg" in
@@ -43,6 +49,20 @@ log() { printf "\033[36m[vc_terminal]\033[0m %s\n" "$*"; }
 ok() { printf "\033[32m[ ok ]\033[0m %s\n" "$*"; }
 warn() { printf "\033[33m[warn]\033[0m %s\n" "$*" >&2; }
 die() { printf "\033[31m[fail]\033[0m %s\n" "$*" >&2; exit 1; }
+
+cleanup() {
+  if [[ -n "$ORIGINAL_DEFAULT_KEYCHAIN" ]]; then
+    security default-keychain -d user -s "$ORIGINAL_DEFAULT_KEYCHAIN" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "$TEMP_KEYCHAIN_PATH" ]]; then
+    security delete-keychain "$TEMP_KEYCHAIN_PATH" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+
+read_trimmed_file() {
+  sed -e 's/[[:space:]]*$//' -e '/^$/d' "$1" | head -n1
+}
 
 plist_set_string() {
   local plist="$1" key="$2" value="$3"
@@ -75,6 +95,51 @@ notary_submit() {
 
 require_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "$1 missing"
+}
+
+prepare_signing_identity() {
+  [[ -f "$SIGNING_IDENTITY_FILE" ]] || die "signing identity missing at $SIGNING_IDENTITY_FILE"
+  SIGNING_IDENTITY="$(read_trimmed_file "$SIGNING_IDENTITY_FILE")"
+  [[ -n "$SIGNING_IDENTITY" ]] || die "signing identity is empty"
+
+  if [[ -f "$CERT_P12" && -f "$CERT_PASSWORD_FILE" ]]; then
+    log "Preparing temporary signing keychain from $KEYS"
+    local cert_password temp_password existing_keychains
+    cert_password="$(read_trimmed_file "$CERT_PASSWORD_FILE")"
+    [[ -n "$cert_password" ]] || die "certificate password is empty"
+    temp_password="$(uuidgen)"
+    TEMP_KEYCHAIN_PATH="$DIST_DIR/$APP_NAME-signing.keychain-db"
+    rm -f "$TEMP_KEYCHAIN_PATH"
+    existing_keychains="$(security list-keychains -d user | tr -d '"' | tr '\n' ' ')"
+    ORIGINAL_DEFAULT_KEYCHAIN="$(security default-keychain -d user 2>/dev/null | tr -d ' "' || true)"
+
+    security create-keychain -p "$temp_password" "$TEMP_KEYCHAIN_PATH"
+    security set-keychain-settings -lut 21600 "$TEMP_KEYCHAIN_PATH"
+    security unlock-keychain -p "$temp_password" "$TEMP_KEYCHAIN_PATH"
+    # Non-interactive launchd sessions often resolve signing identities by
+    # default keychain, so make the imported keychain both searchable and default.
+    security list-keychains -d user -s "$TEMP_KEYCHAIN_PATH" $existing_keychains >/dev/null
+    security default-keychain -d user -s "$TEMP_KEYCHAIN_PATH"
+    security import "$CERT_P12" \
+      -k "$TEMP_KEYCHAIN_PATH" \
+      -P "$cert_password" \
+      -T /usr/bin/codesign >/dev/null
+    security set-key-partition-list \
+      -S apple-tool:,apple:,codesign: \
+      -s \
+      -k "$temp_password" \
+      "$TEMP_KEYCHAIN_PATH" >/dev/null
+    security find-identity -v -p codesigning "$TEMP_KEYCHAIN_PATH" | grep -q "$SIGNING_IDENTITY" \
+      || die "signing identity not present in temporary keychain"
+    SIGNING_KEYCHAIN="$TEMP_KEYCHAIN_PATH"
+    CODESIGN_KEYCHAIN_ARGS=(--keychain "$SIGNING_KEYCHAIN")
+    ok "temporary signing keychain ready"
+    return
+  fi
+
+  security find-identity -v -p codesigning | grep -q "$SIGNING_IDENTITY" \
+    || die "signing identity not present in keychain"
+  ok "signing identity present"
 }
 
 is_macho() {
@@ -190,12 +255,7 @@ require_cmd tic
 [[ -f "$REPO_ROOT/assets/macos/WezTerm.app/Contents/Info.plist" ]] || die "macOS bundle skeleton missing"
 [[ -f "$REPO_ROOT/assets/macos/WezTerm.app/Contents/Resources/terminal.icns" ]] || die "terminal.icns missing; run make icons"
 [[ -f "$ENTITLEMENTS" ]] || die "entitlements missing at $ENTITLEMENTS"
-[[ -f "$SIGNING_IDENTITY_FILE" ]] || die "signing identity missing at $SIGNING_IDENTITY_FILE"
-SIGNING_IDENTITY="$(head -n1 "$SIGNING_IDENTITY_FILE" | sed -e 's/[[:space:]]*$//')"
-[[ -n "$SIGNING_IDENTITY" ]] || die "signing identity is empty"
-security find-identity -v -p codesigning | grep -q "$SIGNING_IDENTITY" \
-  || die "signing identity not present in keychain"
-ok "signing identity present"
+prepare_signing_identity
 
 if (( DO_CLEAN )); then
   log "Cleaning $DIST_DIR"
@@ -211,13 +271,15 @@ fi
 log "Laying out $APP_NAME.app"
 rm -rf "$APP_BUNDLE"
 cp -R "$REPO_ROOT/assets/macos/WezTerm.app" "$APP_BUNDLE"
+rm -rf "$APP_BUNDLE/Contents/_CodeSignature"
 rm -f "$APP_BUNDLE"/*.dylib
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources" "$FRAMEWORKS_DIR"
 cp -R "$REPO_ROOT/assets/shell-integration/." "$APP_BUNDLE/Contents/Resources/"
 cp -R "$REPO_ROOT/assets/shell-completion" "$APP_BUNDLE/Contents/Resources/"
 cp -R "$REPO_ROOT/assets/vc_terminal" "$APP_BUNDLE/Contents/Resources/"
-cp "$REPO_ROOT/config/wezterm/runtime_bridge.lua" "$APP_BUNDLE/Contents/Resources/vc_terminal/"
-cp "$REPO_ROOT/config/wezterm/command_surface.lua" "$APP_BUNDLE/Contents/Resources/vc_terminal/"
+for lua_module in runtime_bridge command_surface events_jsonl_tail status_bar tab_title vibecrafted; do
+  cp "$REPO_ROOT/config/wezterm/$lua_module.lua" "$APP_BUNDLE/Contents/Resources/vc_terminal/"
+done
 chmod +x "$APP_BUNDLE/Contents/Resources/vc_terminal/vc-terminal-runtime"
 tic -xe wezterm -o "$APP_BUNDLE/Contents/Resources/terminfo" "$REPO_ROOT/termwiz/data/wezterm.terminfo"
 
@@ -249,6 +311,7 @@ log "Signing executables and app"
 find "$FRAMEWORKS_DIR" -type f -name '*.dylib' -print0 |
   while IFS= read -r -d '' file; do
     codesign --force \
+      "${CODESIGN_KEYCHAIN_ARGS[@]}" \
       --options runtime \
       --sign "$SIGNING_IDENTITY" \
       --timestamp \
@@ -257,6 +320,7 @@ find "$FRAMEWORKS_DIR" -type f -name '*.dylib' -print0 |
 find "$APP_BUNDLE/Contents/MacOS" -type f -perm -111 -print0 |
   while IFS= read -r -d '' file; do
     codesign --force \
+      "${CODESIGN_KEYCHAIN_ARGS[@]}" \
       --options runtime \
       --entitlements "$ENTITLEMENTS" \
       --sign "$SIGNING_IDENTITY" \
@@ -264,6 +328,8 @@ find "$APP_BUNDLE/Contents/MacOS" -type f -perm -111 -print0 |
       "$file"
   done
 codesign --force \
+  "${CODESIGN_KEYCHAIN_ARGS[@]}" \
+  --deep \
   --options runtime \
   --entitlements "$ENTITLEMENTS" \
   --sign "$SIGNING_IDENTITY" \
@@ -295,7 +361,7 @@ hdiutil create \
   -ov \
   -format UDZO \
   "$DMG_PATH" 2>&1 | tail -3
-codesign --force --sign "$SIGNING_IDENTITY" --timestamp "$DMG_PATH"
+codesign --force "${CODESIGN_KEYCHAIN_ARGS[@]}" --sign "$SIGNING_IDENTITY" --timestamp "$DMG_PATH"
 codesign --verify --verbose=2 "$DMG_PATH" 2>&1 | tail -3
 
 if (( DO_NOTARIZE )); then

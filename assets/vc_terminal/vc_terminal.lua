@@ -8,8 +8,7 @@ package.path = script_dir
   .. '../../config/wezterm/?.lua;'
   .. package.path
 
-local bridge = require 'runtime_bridge'
-local commands = require 'command_surface'
+local vibecrafted = require 'vibecrafted'
 
 local M = {}
 
@@ -102,36 +101,7 @@ function M.apply(config)
     return 'vc_terminal'
   end)
 
-  wezterm.on('format-tab-title', function(tab)
-    local title = tab.active_pane.title
-    local vars = tab.active_pane:get_user_vars()
-    local run_id = vars.VC_RUN_ID
-    if run_id and run_id ~= '' then
-      local run = bridge.read_run(run_id)
-      local state = (run and run.state) or vars.VC_RUN_STATE or 'unknown'
-      local agent = (run and run.agent) or vars.VC_AGENT or 'agent'
-      local skill = (run and run.skill) or vars.VC_SKILL or 'task'
-      title = agent .. '/' .. skill .. ' #' .. run_id .. ' [' .. state .. ']'
-    end
-    return ' ' .. title .. ' '
-  end)
-
-  wezterm.on('update-right-status', function(window, pane)
-    local vars = pane:get_user_vars()
-    local snapshot = bridge.read_snapshot()
-    local parts = { 'vc_terminal', tostring(#(snapshot.active_runs or {})) .. ' active' }
-    if vars.VC_AGENT and vars.VC_AGENT ~= '' then
-      table.insert(parts, vars.VC_AGENT)
-    end
-    if vars.VC_RUN_STATE and vars.VC_RUN_STATE ~= '' then
-      table.insert(parts, vars.VC_RUN_STATE)
-    end
-    window:set_right_status(' ' .. table.concat(parts, ' | ') .. ' ')
-  end)
-
-  commands.apply()
-
-  return config
+  return vibecrafted.apply(config)
 end
 
 return M
