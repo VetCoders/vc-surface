@@ -1,15 +1,23 @@
 local M = {}
 
-local ACTIVE_STATES = {
+-- Runs older than this vanish from the bar entirely: the events tail replays
+-- full history on cold start, and a failed run from days ago must not paint
+-- the operator's bar red forever.
+M.WINDOW_SECONDS = 6 * 3600
+
+local LIVE_STATES = {
   launching = true,
   running = true,
   promise = true,
   confirmed = true,
   refreshed = true,
   active = true,
+}
+
+local ATTENTION_STATES = {
   stale = true,
-  paused = true,
   stalled = true,
+  paused = true,
 }
 
 local FINAL_STATES = {
@@ -19,82 +27,109 @@ local FINAL_STATES = {
   cancelled = true,
 }
 
-local STATE_COLORS = {
-  running = '#d4a017',
-  completed = '#3fb950',
-  failed = '#f85149',
-  stale = '#e2b75c',
-  blocked = '#c44747',
-  cancelled = '#a8aba7',
+local COLORS = {
+  live = '#d4a017',
+  attention = '#a98f4e',
+  ok = '#3fb950',
+  bad = '#f85149',
+  dim = '#6e7681',
 }
 
-local function classify(runs)
-  local active, completed, failed, stale = 0, 0, 0, 0
-  local last_final, last_final_ts = nil, ''
-  for _, run in pairs(runs or {}) do
-    if ACTIVE_STATES[run.state] then
-      active = active + 1
-      if run.stale or run.state == 'stale' then
-        stale = stale + 1
-      end
-    elseif run.state == 'completed' then
-      completed = completed + 1
-    elseif run.state == 'failed' or run.state == 'blocked' then
-      failed = failed + 1
-    end
-    if FINAL_STATES[run.state] and run.ts and run.ts > last_final_ts then
-      last_final = run
-      last_final_ts = run.ts
-    end
-  end
-  return active, completed, failed, stale, last_final
+local function run_stamp(run)
+  return run.updated_at or run.heartbeat_at or run.ts or ''
 end
 
-function M.summary(runs)
-  local active, completed, failed, stale, last_final = classify(runs)
-  local main = string.format('vc: %d active', active)
-  if stale > 0 then
-    main = main .. string.format(' | %d stale', stale)
+local function classify(runs, cutoff)
+  local live, attention, failed = 0, 0, 0
+  local last_final, last_final_stamp = nil, ''
+  for _, run in pairs(runs or {}) do
+    local stamp = run_stamp(run)
+    if stamp ~= '' and stamp >= cutoff then
+      if LIVE_STATES[run.state] then
+        live = live + 1
+      elseif ATTENTION_STATES[run.state] then
+        attention = attention + 1
+      elseif FINAL_STATES[run.state] then
+        if run.state == 'failed' or run.state == 'blocked' then
+          failed = failed + 1
+        end
+        if stamp > last_final_stamp then
+          last_final, last_final_stamp = run, stamp
+        end
+      end
+    end
+  end
+  return live, attention, failed, last_final
+end
+
+local function cutoff_stamp(now)
+  return os.date('!%Y-%m-%dT%H:%M:%S', (now or os.time()) - M.WINDOW_SECONDS)
+end
+
+function M.summary(runs, now)
+  local cutoff = cutoff_stamp(now)
+  local live, attention, failed, last_final = classify(runs, cutoff)
+  local parts = {}
+  if live > 0 then
+    parts[#parts + 1] = ('%d active'):format(live)
+  end
+  if attention > 0 then
+    parts[#parts + 1] = ('%d stale'):format(attention)
   end
   if last_final then
-    main = main
-      .. string.format(
-        ' | last: %s/%s [%s]',
-        last_final.agent or '?',
-        last_final.skill or '?',
-        last_final.state or '?'
-      )
+    parts[#parts + 1] = ('last: %s/%s [%s]'):format(
+      last_final.agent or '?',
+      last_final.skill or '?',
+      last_final.state or '?'
+    )
+  end
+  local main
+  if #parts > 0 then
+    main = 'vc: ' .. table.concat(parts, ' | ')
+  else
+    main = 'vc: idle'
   end
   return {
     main = main,
-    active = active,
-    completed = completed,
+    active = live,
+    attention = attention,
+    stale = attention,
     failed = failed,
-    stale = stale,
     last_final = last_final,
+    cutoff = cutoff,
   }
 end
 
-function M.render(runs)
-  local s = M.summary(runs)
-  local color = '#888888'
-  if s.failed > 0 then
-    color = STATE_COLORS.failed
-  elseif s.stale > 0 then
-    color = STATE_COLORS.stale
-  elseif s.active > 0 then
-    color = STATE_COLORS.running
-  elseif s.completed > 0 then
-    color = STATE_COLORS.completed
+function M.render(runs, now)
+  local cutoff = cutoff_stamp(now)
+  local live, attention, _, last_final = classify(runs, cutoff)
+  local out = {}
+  local function seg(color, text)
+    out[#out + 1] = { Foreground = { Color = color } }
+    out[#out + 1] = { Text = text }
   end
-  return {
-    { Foreground = { Color = color } },
-    { Text = s.main .. ' ' },
-  }
+  seg(COLORS.dim, 'vc ')
+  if live > 0 then
+    seg(COLORS.live, ('▶ %d  '):format(live))
+  end
+  if attention > 0 then
+    seg(COLORS.attention, ('⏳ %d  '):format(attention))
+  end
+  if last_final then
+    local ok = last_final.state == 'completed'
+    seg(ok and COLORS.ok or COLORS.bad, ok and '✓ ' or '✗ ')
+    seg(
+      COLORS.dim,
+      ('%s/%s '):format(last_final.agent or '?', last_final.skill or '?')
+    )
+  elseif live == 0 and attention == 0 then
+    seg(COLORS.dim, '· ')
+  end
+  return out
 end
 
-function M.render_plain(runs)
-  return M.summary(runs).main
+function M.render_plain(runs, now)
+  return M.summary(runs, now).main
 end
 
 return M
