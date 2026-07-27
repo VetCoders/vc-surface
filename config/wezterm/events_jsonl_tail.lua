@@ -7,8 +7,13 @@ local DEFAULT_PATH = (os.getenv 'HOME' or '~')
 
 M.GLOBAL_RUNS_KEY = 'vibecrafted_runs'
 M.GLOBAL_OFFSET_KEY = 'vibecrafted_tail_offset'
-M.GLOBAL_TRANSITIONS_KEY = 'vibecrafted_pending_transitions'
 M.GLOBAL_PATH_KEY = 'vibecrafted_events_path'
+
+-- Pending transitions are a numeric list; wezterm.GLOBAL proxies accept only
+-- string keys, so the list lives in module state instead. Cost: transitions
+-- buffered between polls are dropped on config reload — they are drained
+-- every status tick, so the window is ~1s.
+local pending_transitions = {}
 
 local function read_new_bytes(path, last_offset)
   local f, err = io.open(path, 'rb')
@@ -137,13 +142,11 @@ function M.poll()
     return 0, size_or_err
   end
   local runs = wezterm.GLOBAL[M.GLOBAL_RUNS_KEY] or {}
-  local transitions = wezterm.GLOBAL[M.GLOBAL_TRANSITIONS_KEY] or {}
   local parsed = 0
   if #chunk > 0 then
-    parsed = M.feed(runs, transitions, chunk)
+    parsed = M.feed(runs, pending_transitions, chunk)
   end
   wezterm.GLOBAL[M.GLOBAL_RUNS_KEY] = runs
-  wezterm.GLOBAL[M.GLOBAL_TRANSITIONS_KEY] = transitions
   wezterm.GLOBAL[M.GLOBAL_OFFSET_KEY] = size_or_err
   if start == 0 and last_offset > 0 then
     return parsed, 'rotated'
@@ -152,8 +155,8 @@ function M.poll()
 end
 
 function M.drain_transitions()
-  local pending = wezterm.GLOBAL[M.GLOBAL_TRANSITIONS_KEY] or {}
-  wezterm.GLOBAL[M.GLOBAL_TRANSITIONS_KEY] = {}
+  local pending = pending_transitions
+  pending_transitions = {}
   return pending
 end
 

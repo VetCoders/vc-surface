@@ -10,14 +10,59 @@ package.path = SCRIPT_DIR .. '/../?.lua;' .. package.path
 local _G_STORE = {}
 local _EVENTS = {}
 
+-- Faithful wezterm.GLOBAL semantics: stored tables come back as proxies that
+-- only accept STRING keys (real wezterm throws "can only index objects using
+-- string values" on numeric/other keys). List-style numeric appends into
+-- GLOBAL-backed tables must fail here exactly like they fail in production.
+local _PROXY_INNER = setmetatable({}, { __mode = 'k' })
+
+local function global_proxy(inner)
+  local proxy = setmetatable({}, {
+    __index = function(_, k)
+      if type(k) ~= 'string' then
+        error('can only index objects using string values', 2)
+      end
+      local v = inner[k]
+      if type(v) == 'table' then
+        return global_proxy(v)
+      end
+      return v
+    end,
+    __newindex = function(_, k, v)
+      if type(k) ~= 'string' then
+        error('can only index objects using string values', 2)
+      end
+      inner[k] = _PROXY_INNER[v] or v
+    end,
+    __len = function()
+      return 0
+    end,
+    __pairs = function()
+      return function(_, k)
+        local nk, nv = next(inner, k)
+        if type(nv) == 'table' then
+          nv = global_proxy(nv)
+        end
+        return nk, nv
+      end, inner, nil
+    end,
+  })
+  _PROXY_INNER[proxy] = inner
+  return proxy
+end
+
 -- Minimal wezterm stub good enough for headless module load.
 package.loaded['wezterm'] = {
   GLOBAL = setmetatable({}, {
     __index = function(_, k)
-      return _G_STORE[k]
+      local v = _G_STORE[k]
+      if type(v) == 'table' then
+        return global_proxy(v)
+      end
+      return v
     end,
     __newindex = function(_, k, v)
-      _G_STORE[k] = v
+      _G_STORE[k] = _PROXY_INNER[v] or v
     end,
   }),
   json_parse = function(s)

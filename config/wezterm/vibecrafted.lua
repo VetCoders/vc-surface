@@ -1,8 +1,20 @@
 local wezterm = require 'wezterm'
 
-local script_dir = (
-  debug.getinfo(1, 'S').source:gsub('^@', ''):gsub('/[^/]+$', '')
-) .. '/'
+-- WezTerm's Lua sandbox has no `debug` library; prefer config_dir.
+local function module_dir()
+  if wezterm.config_dir and wezterm.config_dir ~= '' then
+    return wezterm.config_dir
+  end
+  local ok, src = pcall(function()
+    return debug.getinfo(1, 'S').source
+  end)
+  if ok and type(src) == 'string' and src:sub(1, 1) == '@' then
+    return src:sub(2):gsub('/[^/]+$', '')
+  end
+  return '.'
+end
+
+local script_dir = module_dir() .. '/'
 package.path = script_dir .. '?.lua;' .. package.path
 
 local events = require 'events_jsonl_tail'
@@ -18,9 +30,6 @@ local SEEN_KEY = 'vibecrafted_seen_terminal_ts'
 local function ensure_global()
   if not wezterm.GLOBAL[events.GLOBAL_RUNS_KEY] then
     wezterm.GLOBAL[events.GLOBAL_RUNS_KEY] = {}
-  end
-  if not wezterm.GLOBAL[events.GLOBAL_TRANSITIONS_KEY] then
-    wezterm.GLOBAL[events.GLOBAL_TRANSITIONS_KEY] = {}
   end
   if not wezterm.GLOBAL[SEEN_KEY] then
     wezterm.GLOBAL[SEEN_KEY] = {}
