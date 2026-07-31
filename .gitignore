@@ -65,3 +65,10 @@ dhat-heap.json
 /assets/flatpak/generated-sources.json
 /__pycache__/
 /nix/result
+dist/
+/.loctree
+.ai-agents/
+.vibecrafted/
+AGENTS.md
+*.log
+

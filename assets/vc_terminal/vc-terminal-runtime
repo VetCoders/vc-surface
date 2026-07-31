@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+
+def _bootstrap_core() -> None:
+    try:
+        import vibecrafted_core  # noqa: F401
+
+        return
+    except ModuleNotFoundError:
+        pass
+
+    candidates = [
+        os.environ.get("VIBECRAFTED_CORE"),
+        "/Users/polyversai/Libraxis/vibecrafted/vibecrafted-core",
+        "/Users/polyversai/Libraxis/vc-runtime/vibecrafted/vibecrafted-core",
+    ]
+    for raw in candidates:
+        if not raw:
+            continue
+        path = Path(raw).expanduser()
+        if (path / "vibecrafted_core").is_dir():
+            sys.path.insert(0, str(path))
+            return
+
+
+def _json_default(value: Any) -> str:
+    return str(value)
+
+
+def _emit(payload: dict[str, Any]) -> int:
+    print(json.dumps(payload, indent=2, sort_keys=True, default=_json_default))
+    return 0 if payload.get("ok", True) else 1
+
+
+def _normalize_run(run: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not run:
+        return None
+    lifecycle = run.get("lifecycle")
+    if not isinstance(lifecycle, dict):
+        lifecycle = {
+            "await": run.get("state") not in _final_states(),
+            "inspect": True,
+            "stop": run.get("state") not in _final_states(),
+            "cancel": run.get("state") not in _final_states(),
+            "resume": run.get("state") in _final_states(),
+        }
+    return {
+        "run_id": run.get("run_id", ""),
+        "agent": run.get("agent", "unknown"),
+        "skill": run.get("skill", "unknown"),
+        "mode": run.get("mode", "unknown"),
+        "state": run.get("state", "unknown"),
+        "session_id": run.get("session_id", ""),
+        "exit_code": run.get("exit_code"),
+        "launcher_pid": run.get("launcher_pid"),
+        "transcript": run.get("latest_transcript") or run.get("transcript") or "",
+        "report": run.get("latest_report") or run.get("report") or "",
+        "ts": run.get("updated_at") or run.get("ts") or "",
+        "last_heartbeat": run.get("heartbeat_at") or run.get("updated_at") or "",
+        "stale": run.get("health") == "stalled",
+        "health": run.get("health", ""),
+        "liveness": run.get("liveness", ""),
+        "operator_state": run.get("operator_state", ""),
+        "artifact_gate": run.get("artifact_gate", ""),
+        "failure_card": run.get("failure_card"),
+        "lifecycle": {
+            "await": lifecycle.get("await") is True,
+            "inspect": lifecycle.get("inspect") is not False,
+            "stop": lifecycle.get("stop") is True,
+            "cancel": lifecycle.get("cancel") is True,
+            "resume": lifecycle.get("resume") is True,
+        },
+    }
+
+
+def _final_states() -> set[str]:
+    return {
+        "blocked",
+        "cancelled",
+        "closed",
+        "completed",
+        "contract_failed",
+        "converged",
+        "failed",
+        "gc",
+        "ghost",
+        "recovery_required",
+        "report_invalid",
+        "report_missing",
+        "report_validated",
+        "stopped",
+        "timed_out",
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="vc-terminal-runtime",
+        description="Thin vc-terminal bridge to Vibecrafted runtime-owner lifecycle APIs.",
+    )
+    parser.add_argument(
+        "verb",
+        choices=("list", "status", "inspect", "await", "stop", "resume", "cancel"),
+    )
+    parser.add_argument("run_id", nargs="?")
+    parser.add_argument("--home", help="Override VIBECRAFTED_HOME for tests/operators")
+    parser.add_argument("--timeout", type=float, default=300.0)
+    parser.add_argument("--interval", type=float, default=5.0)
+    parser.add_argument("--source-dir", default=".")
+    parser.add_argument("--reason", default="vc-terminal operator request")
+    args = parser.parse_args(argv)
+
+    if args.home:
+        os.environ["VIBECRAFTED_HOME"] = args.home
+
+    _bootstrap_core()
+    try:
+        from vibecrafted_core import control_plane, workflow
+    except ModuleNotFoundError as exc:
+        return _emit(
+            {
+                "ok": False,
+                "verb": args.verb,
+                "error": "vibecrafted_core is not importable",
+                "detail": str(exc),
+            }
+        )
+
+    if args.verb == "list":
+        snapshot = control_plane.sync_state()
+        return _emit({"ok": True, "verb": "list", "snapshot": snapshot})
+
+    if not args.run_id:
+        return _emit(
+            {
+                "ok": False,
+                "verb": args.verb,
+                "error": "run_id is required for this verb",
+            }
+        )
+
+    try:
+        if args.verb in {"status", "inspect"}:
+            run = control_plane.lookup_run(args.run_id)
+            return _emit(
+                {
+                    "ok": run is not None,
+                    "verb": args.verb,
+                    "run_id": args.run_id,
+                    "found": run is not None,
+                    "run": _normalize_run(run),
+                    "raw_run": run,
+                }
+            )
+        if args.verb == "await":
+            payload = control_plane.await_run(
+                args.run_id,
+                timeout_seconds=args.timeout,
+                interval_seconds=args.interval,
+            )
+            payload["ok"] = bool(payload.get("found"))
+            payload["verb"] = "await"
+            payload["run"] = _normalize_run(payload.get("run"))
+            return _emit(payload)
+        if args.verb == "stop":
+            payload = workflow.stop_run(args.run_id, reason=args.reason)
+            payload["ok"] = bool(payload.get("accepted"))
+            payload["verb"] = "stop"
+            payload["run"] = _normalize_run(payload.get("run"))
+            return _emit(payload)
+        if args.verb == "cancel":
+            payload = workflow.stop_run(
+                args.run_id,
+                reason=args.reason or "vc-terminal operator cancel",
+            )
+            payload["ok"] = bool(payload.get("accepted"))
+            payload["verb"] = "cancel"
+            payload["run"] = _normalize_run(payload.get("run"))
+            return _emit(payload)
+        if args.verb == "resume":
+            payload = workflow.retry_run(
+                args.run_id,
+                source_dir=args.source_dir,
+                env=dict(os.environ),
+            )
+            payload["ok"] = bool(payload.get("accepted"))
+            payload["verb"] = "resume"
+            return _emit(payload)
+    except Exception as exc:  # pragma: no cover - defensive operator surface
+        return _emit(
+            {
+                "ok": False,
+                "verb": args.verb,
+                "run_id": args.run_id,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        )
+
+    return _emit({"ok": False, "verb": args.verb, "error": "unhandled verb"})
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
