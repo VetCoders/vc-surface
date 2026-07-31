@@ -123,7 +123,7 @@ describe('command_surface', function()
     )
 
     local entries = command_surface.palette_entries(nil, pane {})
-    local stop = assert(entry_by_brief(entries, 'vc_terminal: stop recent run...'))
+    local stop = assert(entry_by_brief(entries, 'vc-terminal: stop recent run...'))
 
     stop.action(window, pane {})
 
@@ -145,7 +145,7 @@ describe('command_surface', function()
     )
 
     local entries = command_surface.palette_entries(nil, pane { VC_RUN_ID = 'run-current' })
-    local stop = assert(entry_by_brief(entries, 'vc_terminal: stop run-current'))
+    local stop = assert(entry_by_brief(entries, 'vc-terminal: stop run-current'))
 
     stop.action(window, pane { VC_RUN_ID = 'run-current' })
 

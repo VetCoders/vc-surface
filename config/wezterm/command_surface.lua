@@ -73,14 +73,14 @@ local function recent_selector(verb)
     if #choices == 0 then
       toast(
         window,
-        'vc_terminal',
+        'vc-terminal',
         'No recent Vibecrafted runs allow ' .. verb
       )
       return
     end
     window:perform_action(
       wezterm.action.InputSelector {
-        title = 'vc_terminal ' .. verb,
+        title = 'vc-terminal ' .. verb,
         fuzzy = true,
         choices = choices,
         action = wezterm.action_callback(function(_, selected_pane, id)
@@ -105,7 +105,7 @@ local function palette_entry(brief, verb, run_id, icon, explicit_action)
   end
   return {
     brief = brief,
-    doc = 'Thin vc_terminal lifecycle command routed through the Vibecrafted runtime owner.',
+    doc = 'Thin vc-terminal lifecycle command routed through the Vibecrafted runtime owner.',
     icon = icon or 'cod_terminal',
     action = action,
   }
@@ -116,7 +116,7 @@ function M.palette_entries(_window, pane)
   local current_run = bridge.read_run(pane_run_id(pane) or '')
 
   entries[#entries + 1] = {
-    brief = 'vc_terminal: inspect recent run',
+    brief = 'vc-terminal: inspect recent run',
     doc = 'Choose a recent Vibecrafted run and print runtime-owner details in this pane.',
     icon = 'cod_inspect',
     action = recent_selector 'inspect',
@@ -125,13 +125,13 @@ function M.palette_entries(_window, pane)
   for _, verb in ipairs { 'await', 'inspect', 'stop', 'resume', 'cancel' } do
     if current_run and current_run.lifecycle and current_run.lifecycle[verb] then
       entries[#entries + 1] = palette_entry(
-        'vc_terminal: ' .. verb .. ' ' .. short_run_id(current_run.run_id),
+        'vc-terminal: ' .. verb .. ' ' .. short_run_id(current_run.run_id),
         verb,
         current_run.run_id
       )
     else
       entries[#entries + 1] = palette_entry(
-        'vc_terminal: ' .. verb .. ' recent run...',
+        'vc-terminal: ' .. verb .. ' recent run...',
         verb,
         nil,
         nil,
@@ -149,7 +149,7 @@ function M.apply()
     if ok then
       return entries
     end
-    wezterm.log_error('vc_terminal command palette failed: ' .. tostring(entries))
+    wezterm.log_error('vc-terminal command palette failed: ' .. tostring(entries))
     return {}
   end)
 end

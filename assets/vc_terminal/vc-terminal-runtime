@@ -104,7 +104,7 @@ def _final_states() -> set[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="vc-terminal-runtime",
-        description="Thin vc_terminal bridge to Vibecrafted runtime-owner lifecycle APIs.",
+        description="Thin vc-terminal bridge to Vibecrafted runtime-owner lifecycle APIs.",
     )
     parser.add_argument(
         "verb",
@@ -115,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=300.0)
     parser.add_argument("--interval", type=float, default=5.0)
     parser.add_argument("--source-dir", default=".")
-    parser.add_argument("--reason", default="vc_terminal operator request")
+    parser.add_argument("--reason", default="vc-terminal operator request")
     args = parser.parse_args(argv)
 
     if args.home:
@@ -179,7 +179,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.verb == "cancel":
             payload = workflow.stop_run(
                 args.run_id,
-                reason=args.reason or "vc_terminal operator cancel",
+                reason=args.reason or "vc-terminal operator cancel",
             )
             payload["ok"] = bool(payload.get("accepted"))
             payload["verb"] = "cancel"

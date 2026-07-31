@@ -3,7 +3,22 @@ local wezterm = require 'wezterm'
 local M = {}
 
 local HOME = os.getenv 'HOME' or ''
-local SCRIPT_DIR = debug.getinfo(1, 'S').source:gsub('^@', ''):gsub('/[^/]+$', '')
+
+-- WezTerm sandbox: no `debug`. Resolve module dir without it.
+local function module_dir()
+  if wezterm.config_dir and wezterm.config_dir ~= '' then
+    return wezterm.config_dir
+  end
+  local ok, src = pcall(function()
+    return debug.getinfo(1, 'S').source
+  end)
+  if ok and type(src) == 'string' and src:sub(1, 1) == '@' then
+    return src:sub(2):gsub('/[^/]+$', '')
+  end
+  return '.'
+end
+
+local SCRIPT_DIR = module_dir()
 local DEFAULT_CONTROL_HOME = (os.getenv 'VIBECRAFTED_HOME' or (HOME .. '/.vibecrafted'))
   .. '/control_plane'
 
@@ -64,11 +79,20 @@ local function read_file(path)
 end
 
 local function default_runtime_cli_for_dir(script_dir)
-  local sibling = script_dir .. '/vc-terminal-runtime'
-  if read_file(sibling) then
-    return sibling
+  local candidates = {
+    os.getenv 'VC_TERMINAL_RUNTIME',
+    script_dir .. '/vc-terminal-runtime',
+    script_dir .. '/../../assets/vc_terminal/vc-terminal-runtime',
+    -- repo checkout when ~/.config/wezterm only holds symlinks
+    '/Volumes/vc-workspace/vetcoders/wezterm/assets/vc_terminal/vc-terminal-runtime',
+    HOME .. '/.local/bin/vc-terminal-runtime',
+  }
+  for _, path in ipairs(candidates) do
+    if path and path ~= '' and read_file(path) then
+      return path
+    end
   end
-  return script_dir .. '/../../assets/vc_terminal/vc-terminal-runtime'
+  return script_dir .. '/vc-terminal-runtime'
 end
 
 local DEFAULT_RUNTIME_CLI = default_runtime_cli_for_dir(SCRIPT_DIR)

@@ -67,3 +67,8 @@ dhat-heap.json
 /nix/result
 dist/
 /.loctree
+.ai-agents/
+.vibecrafted/
+AGENTS.md
+*.log
+

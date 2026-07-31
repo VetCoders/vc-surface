@@ -23,7 +23,7 @@ mod cli;
 
 #[derive(Debug, Parser)]
 #[command(
-    about = "vc_terminal - Vibecrafted. - Agentic Terminal.",
+    about = "vc-terminal - Vibecrafted. - Agentic Terminal.",
     version = wezterm_version()
 )]
 pub struct Opt {

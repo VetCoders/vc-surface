@@ -98,7 +98,7 @@ function M.apply(config)
   }
 
   wezterm.on('format-window-title', function()
-    return 'vc_terminal'
+    return 'vc-terminal'
   end)
 
   return vibecrafted.apply(config)

@@ -16,7 +16,7 @@ mod daemonize;
 
 #[derive(Debug, Parser)]
 #[command(
-    about = "vc_terminal - Vibecrafted. - Agentic Terminal.",
+    about = "vc-terminal - Vibecrafted. - Agentic Terminal.",
     version = config::wezterm_version(),
     trailing_var_arg = true,
 )]

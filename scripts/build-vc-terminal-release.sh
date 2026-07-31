@@ -1,17 +1,29 @@
 #!/usr/bin/env bash
-# vc_terminal release pipeline:
-#   cargo release build -> vc_terminal.app -> sign -> notarize -> DMG -> install.
+# vc-terminal release pipeline (stages compose via flags):
+#   cargo release build → vc-terminal.app → sign → [notarize app]
+#     → DMG → sign DMG → [notarize DMG] → [install]
+#
+# Flags (make targets map onto these):
+#   --no-notarize     skip Apple notary (default for dmg-signed / release-local)
+#   --skip-build      reuse target/release binaries
+#   --skip-dmg        stop after signed (.app) [make app]
+#   --notarize-only   notarize+staple existing app + DMG (make notarize)
+#   --install         copy app to /Applications
+#   --clean           wipe dist/ before layout
 #
 # Credentials:
 #   signing identity: $KEYS/signing-identity.txt, default $HOME/.keys
 #   notary: NOTARY_PROFILE keychain profile, or $KEYS/.notary.env fallback
+#
+# Make surface:
+#   make app | dmg-signed | notarize | release | release-local | release-install
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 DIST_DIR="${DIST_DIR:-$REPO_ROOT/dist}"
-APP_NAME="vc_terminal"
+APP_NAME="vc-terminal"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 FRAMEWORKS_DIR="$APP_BUNDLE/Contents/Frameworks"
 DMG_DIR="${DMG_DIR:-$HOME/Libraxis/vc-runtime/releases/dmg}"
@@ -26,6 +38,10 @@ DO_NOTARIZE=1
 DO_INSTALL=0
 DO_CLEAN=0
 DO_BUILD=1
+DO_DMG=1
+DO_LAYOUT=1
+DO_SIGN=1
+NOTARIZE_ONLY=0
 SIGNING_KEYCHAIN=""
 TEMP_KEYCHAIN_PATH=""
 ORIGINAL_DEFAULT_KEYCHAIN=""
@@ -37,15 +53,24 @@ for arg in "$@"; do
     --install) DO_INSTALL=1 ;;
     --clean) DO_CLEAN=1 ;;
     --skip-build) DO_BUILD=0 ;;
+    --skip-dmg|--app-only) DO_DMG=0 ;;
+    --notarize-only)
+      NOTARIZE_ONLY=1
+      DO_BUILD=0
+      DO_LAYOUT=0
+      DO_SIGN=0
+      DO_DMG=0
+      DO_NOTARIZE=1
+      ;;
     -h|--help)
-      sed -n '1,18p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '1,40p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) echo "Unknown arg: $arg" >&2; exit 2 ;;
   esac
 done
 
-log() { printf "\033[36m[vc_terminal]\033[0m %s\n" "$*"; }
+log() { printf "\033[36m[vc-terminal]\033[0m %s\n" "$*"; }
 ok() { printf "\033[32m[ ok ]\033[0m %s\n" "$*"; }
 warn() { printf "\033[33m[warn]\033[0m %s\n" "$*" >&2; }
 die() { printf "\033[31m[fail]\033[0m %s\n" "$*" >&2; exit 1; }
@@ -244,17 +269,46 @@ assert_no_unbundled_dylibs() {
 
 log "Pre-flight checks"
 [[ "$(uname -s)" == "Darwin" ]] || die "macOS release pipeline must run on Darwin"
-require_cmd cargo
 require_cmd codesign
+require_cmd xcrun
+[[ -f "$ENTITLEMENTS" ]] || die "entitlements missing at $ENTITLEMENTS"
+
+if (( NOTARIZE_ONLY )); then
+  [[ -d "$APP_BUNDLE" ]] || die "missing app bundle: $APP_BUNDLE (run make dmg-signed first)"
+  [[ -f "$DMG_PATH" ]] || die "missing DMG: $DMG_PATH (run make dmg-signed first)"
+  log "Notarize-only mode"
+  require_cmd ditto
+  APP_ZIP="$DIST_DIR/$APP_NAME.app.zip"
+  rm -f "$APP_ZIP"
+  /usr/bin/ditto -c -k --keepParent "$APP_BUNDLE" "$APP_ZIP"
+  notary_submit "$APP_ZIP" "$DIST_DIR/notary-app.log"
+  grep -q "status: Accepted" "$DIST_DIR/notary-app.log" || die "app notarization failed"
+  rm -f "$APP_ZIP"
+  xcrun stapler staple "$APP_BUNDLE"
+  xcrun stapler validate "$APP_BUNDLE" 2>&1 | tail -3
+  ok "notarized app"
+  notary_submit "$DMG_PATH" "$DIST_DIR/notary-dmg.log"
+  grep -q "status: Accepted" "$DIST_DIR/notary-dmg.log" || die "DMG notarization failed"
+  xcrun stapler staple "$DMG_PATH"
+  xcrun stapler validate "$DMG_PATH" 2>&1 | tail -3
+  ok "notarized DMG"
+  spctl --assess --type execute --verbose "$APP_BUNDLE" 2>&1 | tail -3 || warn "app spctl assessment did not pass"
+  spctl --assess --type open --context context:primary-signature "$DMG_PATH" 2>&1 | tail -3 || warn "DMG spctl assessment did not pass"
+  ok "notarize-only complete"
+  printf "App: %s\nDMG: %s\n" "$APP_BUNDLE" "$DMG_PATH"
+  exit 0
+fi
+
+require_cmd cargo
 require_cmd file
-require_cmd hdiutil
 require_cmd install_name_tool
 require_cmd otool
-require_cmd xcrun
 require_cmd tic
+if (( DO_DMG )); then
+  require_cmd hdiutil
+fi
 [[ -f "$REPO_ROOT/assets/macos/WezTerm.app/Contents/Info.plist" ]] || die "macOS bundle skeleton missing"
 [[ -f "$REPO_ROOT/assets/macos/WezTerm.app/Contents/Resources/terminal.icns" ]] || die "terminal.icns missing; run make icons"
-[[ -f "$ENTITLEMENTS" ]] || die "entitlements missing at $ENTITLEMENTS"
 prepare_signing_identity
 
 if (( DO_CLEAN )); then
@@ -268,77 +322,85 @@ if (( DO_BUILD )); then
   cargo build --release -p wezterm -p wezterm-gui -p wezterm-mux-server -p strip-ansi-escapes
 fi
 
-log "Laying out $APP_NAME.app"
-rm -rf "$APP_BUNDLE"
-cp -R "$REPO_ROOT/assets/macos/WezTerm.app" "$APP_BUNDLE"
-rm -rf "$APP_BUNDLE/Contents/_CodeSignature"
-rm -f "$APP_BUNDLE"/*.dylib
-mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources" "$FRAMEWORKS_DIR"
-cp -R "$REPO_ROOT/assets/shell-integration/." "$APP_BUNDLE/Contents/Resources/"
-cp -R "$REPO_ROOT/assets/shell-completion" "$APP_BUNDLE/Contents/Resources/"
-cp -R "$REPO_ROOT/assets/vc_terminal" "$APP_BUNDLE/Contents/Resources/"
-for lua_module in runtime_bridge command_surface events_jsonl_tail status_bar tab_title vibecrafted; do
-  cp "$REPO_ROOT/config/wezterm/$lua_module.lua" "$APP_BUNDLE/Contents/Resources/vc_terminal/"
-done
-chmod +x "$APP_BUNDLE/Contents/Resources/vc_terminal/vc-terminal-runtime"
-tic -xe wezterm -o "$APP_BUNDLE/Contents/Resources/terminfo" "$REPO_ROOT/termwiz/data/wezterm.terminfo"
-
-for bin in wezterm wezterm-gui wezterm-mux-server strip-ansi-escapes; do
-  src="$REPO_ROOT/target/release/$bin"
-  [[ -x "$src" ]] || die "missing release binary $src"
-  cp "$src" "$APP_BUNDLE/Contents/MacOS/$bin"
-done
-
-copy_and_rewrite_external_dylibs
-assert_no_unbundled_dylibs
-
-APP_VERSION="$(git -C "$REPO_ROOT" -c core.abbrev=8 show -s --format=%cd-%h --date=format:%Y%m%d-%H%M%S)"
-BUILD_NUMBER="$(git -C "$REPO_ROOT" rev-list --count HEAD)"
-COMMIT_FULL="$(git -C "$REPO_ROOT" rev-parse HEAD)"
-BUILD_DATE="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-plist="$APP_BUNDLE/Contents/Info.plist"
-plist_set_string "$plist" CFBundleName "$APP_NAME"
-plist_set_string "$plist" CFBundleDisplayName "$APP_NAME"
-plist_set_string "$plist" CFBundleIdentifier "io.vetcoders.vc-terminal"
-plist_set_string "$plist" CFBundleShortVersionString "$APP_VERSION"
-plist_set_string "$plist" CFBundleVersion "$BUILD_NUMBER"
-plist_set_string "$plist" CFBundleGetInfoString "vc_terminal - Vibecrafted. - Agentic Terminal."
-plist_set_string "$plist" VCTerminalBuildCommit "$COMMIT_FULL"
-plist_set_string "$plist" VCTerminalBuildDate "$BUILD_DATE"
-ok "bundle: $APP_BUNDLE"
-
-log "Signing executables and app"
-find "$FRAMEWORKS_DIR" -type f -name '*.dylib' -print0 |
-  while IFS= read -r -d '' file; do
-    codesign --force \
-      "${CODESIGN_KEYCHAIN_ARGS[@]}" \
-      --options runtime \
-      --sign "$SIGNING_IDENTITY" \
-      --timestamp \
-      "$file"
+if (( DO_LAYOUT )); then
+  log "Laying out $APP_NAME.app"
+  rm -rf "$APP_BUNDLE"
+  cp -R "$REPO_ROOT/assets/macos/WezTerm.app" "$APP_BUNDLE"
+  rm -rf "$APP_BUNDLE/Contents/_CodeSignature"
+  rm -f "$APP_BUNDLE"/*.dylib
+  mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources" "$FRAMEWORKS_DIR"
+  cp -R "$REPO_ROOT/assets/shell-integration/." "$APP_BUNDLE/Contents/Resources/"
+  cp -R "$REPO_ROOT/assets/shell-completion" "$APP_BUNDLE/Contents/Resources/"
+  cp -R "$REPO_ROOT/assets/vc_terminal" "$APP_BUNDLE/Contents/Resources/"
+  for lua_module in runtime_bridge command_surface events_jsonl_tail status_bar tab_title vibecrafted; do
+    cp "$REPO_ROOT/config/wezterm/$lua_module.lua" "$APP_BUNDLE/Contents/Resources/vc_terminal/"
   done
-find "$APP_BUNDLE/Contents/MacOS" -type f -perm -111 -print0 |
-  while IFS= read -r -d '' file; do
-    codesign --force \
-      "${CODESIGN_KEYCHAIN_ARGS[@]}" \
-      --options runtime \
-      --entitlements "$ENTITLEMENTS" \
-      --sign "$SIGNING_IDENTITY" \
-      --timestamp \
-      "$file"
+  chmod +x "$APP_BUNDLE/Contents/Resources/vc_terminal/vc-terminal-runtime"
+  tic -xe wezterm -o "$APP_BUNDLE/Contents/Resources/terminfo" "$REPO_ROOT/termwiz/data/wezterm.terminfo"
+
+  for bin in wezterm wezterm-gui wezterm-mux-server strip-ansi-escapes; do
+    src="$REPO_ROOT/target/release/$bin"
+    [[ -x "$src" ]] || die "missing release binary $src"
+    cp "$src" "$APP_BUNDLE/Contents/MacOS/$bin"
   done
-codesign --force \
-  "${CODESIGN_KEYCHAIN_ARGS[@]}" \
-  --deep \
-  --options runtime \
-  --entitlements "$ENTITLEMENTS" \
-  --sign "$SIGNING_IDENTITY" \
-  --timestamp \
-  "$APP_BUNDLE"
-codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE" 2>&1 | tail -5
-ok "signed app"
+
+  copy_and_rewrite_external_dylibs
+  assert_no_unbundled_dylibs
+
+  APP_VERSION="$(git -C "$REPO_ROOT" -c core.abbrev=8 show -s --format=%cd-%h --date=format:%Y%m%d-%H%M%S)"
+  BUILD_NUMBER="$(git -C "$REPO_ROOT" rev-list --count HEAD)"
+  COMMIT_FULL="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+  BUILD_DATE="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+  plist="$APP_BUNDLE/Contents/Info.plist"
+  plist_set_string "$plist" CFBundleName "$APP_NAME"
+  plist_set_string "$plist" CFBundleDisplayName "$APP_NAME"
+  plist_set_string "$plist" CFBundleIdentifier "io.vetcoders.vc-terminal"
+  plist_set_string "$plist" CFBundleShortVersionString "$APP_VERSION"
+  plist_set_string "$plist" CFBundleVersion "$BUILD_NUMBER"
+  plist_set_string "$plist" CFBundleGetInfoString "vc-terminal - Vibecrafted. - Agentic Terminal."
+  plist_set_string "$plist" VCTerminalBuildCommit "$COMMIT_FULL"
+  plist_set_string "$plist" VCTerminalBuildDate "$BUILD_DATE"
+  ok "bundle: $APP_BUNDLE"
+fi
+
+if (( DO_SIGN )); then
+  [[ -d "$APP_BUNDLE" ]] || die "missing app bundle to sign: $APP_BUNDLE"
+  log "Signing executables and app"
+  if [[ -d "$FRAMEWORKS_DIR" ]]; then
+    find "$FRAMEWORKS_DIR" -type f -name '*.dylib' -print0 |
+      while IFS= read -r -d '' file; do
+        codesign --force \
+          "${CODESIGN_KEYCHAIN_ARGS[@]}" \
+          --options runtime \
+          --sign "$SIGNING_IDENTITY" \
+          --timestamp \
+          "$file"
+      done
+  fi
+  find "$APP_BUNDLE/Contents/MacOS" -type f -perm -111 -print0 |
+    while IFS= read -r -d '' file; do
+      codesign --force \
+        "${CODESIGN_KEYCHAIN_ARGS[@]}" \
+        --options runtime \
+        --entitlements "$ENTITLEMENTS" \
+        --sign "$SIGNING_IDENTITY" \
+        --timestamp \
+        "$file"
+    done
+  codesign --force \
+    "${CODESIGN_KEYCHAIN_ARGS[@]}" \
+    --deep \
+    --options runtime \
+    --entitlements "$ENTITLEMENTS" \
+    --sign "$SIGNING_IDENTITY" \
+    --timestamp \
+    "$APP_BUNDLE"
+  codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE" 2>&1 | tail -5
+  ok "signed app"
+fi
 
 if (( DO_NOTARIZE )); then
+  [[ -d "$APP_BUNDLE" ]] || die "missing app for notarization: $APP_BUNDLE"
   log "Notarizing app"
   APP_ZIP="$DIST_DIR/$APP_NAME.app.zip"
   rm -f "$APP_ZIP"
@@ -353,37 +415,52 @@ else
   warn "Skipping app notarization"
 fi
 
-log "Creating DMG at $DMG_PATH"
-rm -f "$DMG_PATH"
-hdiutil create \
-  -volname "$APP_NAME" \
-  -srcfolder "$APP_BUNDLE" \
-  -ov \
-  -format UDZO \
-  "$DMG_PATH" 2>&1 | tail -3
-codesign --force "${CODESIGN_KEYCHAIN_ARGS[@]}" --sign "$SIGNING_IDENTITY" --timestamp "$DMG_PATH"
-codesign --verify --verbose=2 "$DMG_PATH" 2>&1 | tail -3
+if (( DO_DMG )); then
+  [[ -d "$APP_BUNDLE" ]] || die "missing app for DMG: $APP_BUNDLE"
+  log "Creating DMG at $DMG_PATH"
+  rm -f "$DMG_PATH"
+  hdiutil create \
+    -volname "$APP_NAME" \
+    -srcfolder "$APP_BUNDLE" \
+    -ov \
+    -format UDZO \
+    "$DMG_PATH" 2>&1 | tail -3
+  if (( DO_SIGN )); then
+    codesign --force "${CODESIGN_KEYCHAIN_ARGS[@]}" --sign "$SIGNING_IDENTITY" --timestamp "$DMG_PATH"
+    codesign --verify --verbose=2 "$DMG_PATH" 2>&1 | tail -3
+  fi
 
-if (( DO_NOTARIZE )); then
-  log "Notarizing DMG"
-  notary_submit "$DMG_PATH" "$DIST_DIR/notary-dmg.log"
-  grep -q "status: Accepted" "$DIST_DIR/notary-dmg.log" || die "DMG notarization failed"
-  xcrun stapler staple "$DMG_PATH"
-  xcrun stapler validate "$DMG_PATH" 2>&1 | tail -3
-  ok "notarized DMG"
+  if (( DO_NOTARIZE )); then
+    log "Notarizing DMG"
+    notary_submit "$DMG_PATH" "$DIST_DIR/notary-dmg.log"
+    grep -q "status: Accepted" "$DIST_DIR/notary-dmg.log" || die "DMG notarization failed"
+    xcrun stapler staple "$DMG_PATH"
+    xcrun stapler validate "$DMG_PATH" 2>&1 | tail -3
+    ok "notarized DMG"
+  else
+    warn "Skipping DMG notarization"
+  fi
 else
-  warn "Skipping DMG notarization"
+  warn "Skipping DMG (--skip-dmg / --app-only)"
 fi
 
 if (( DO_INSTALL )); then
+  [[ -d "$APP_BUNDLE" ]] || die "missing app to install: $APP_BUNDLE"
   log "Installing $APP_NAME.app into /Applications"
   rm -rf "/Applications/$APP_NAME.app"
   cp -R "$APP_BUNDLE" /Applications/
   ok "installed /Applications/$APP_NAME.app"
 fi
 
-spctl --assess --type execute --verbose "$APP_BUNDLE" 2>&1 | tail -3 || warn "app spctl assessment did not pass"
-spctl --assess --type open --context context:primary-signature "$DMG_PATH" 2>&1 | tail -3 || warn "DMG spctl assessment did not pass"
+if [[ -d "$APP_BUNDLE" ]]; then
+  spctl --assess --type execute --verbose "$APP_BUNDLE" 2>&1 | tail -3 || warn "app spctl assessment did not pass"
+fi
+if (( DO_DMG )) && [[ -f "$DMG_PATH" ]]; then
+  spctl --assess --type open --context context:primary-signature "$DMG_PATH" 2>&1 | tail -3 || warn "DMG spctl assessment did not pass"
+fi
 
 ok "release complete"
-printf "App: %s\nDMG: %s\n" "$APP_BUNDLE" "$DMG_PATH"
+printf "App: %s\n" "$APP_BUNDLE"
+if (( DO_DMG )) && [[ -f "$DMG_PATH" ]]; then
+  printf "DMG: %s\n" "$DMG_PATH"
+fi

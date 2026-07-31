@@ -420,7 +420,7 @@ impl CommandDef {
         commands.retain(|cmd| !cmd.menubar.is_empty());
 
         // Prefer to put the menus in this order
-        let mut order: Vec<&'static str> = vec!["vc_terminal", "Shell", "Edit", "View", "Window"];
+        let mut order: Vec<&'static str> = vec!["vc-terminal", "Shell", "Edit", "View", "Window"];
         // Add any other menus on the end
         for cmd in &commands {
             if !order.contains(&cmd.menubar[0]) {
@@ -440,11 +440,11 @@ impl CommandDef {
                         // macOS will insert stuff at the top and bottom, so we add
                         // a separator to tidy things up a bit
                         menu.add_item(&MenuItem::new_separator());
-                    } else if cmd.menubar[0] == "vc_terminal" {
+                    } else if cmd.menubar[0] == "vc-terminal" {
                         menu.assign_as_app_menu();
 
                         let about_item = MenuItem::new_with(
-                            "vc_terminal - Vibecrafted. - Agentic Terminal.",
+                            "vc-terminal - Vibecrafted. - Agentic Terminal.",
                             Some(wezterm_perform_key_assignment_sel),
                             "",
                         );
@@ -745,7 +745,7 @@ pub fn derive_command_from_key_assignment(action: &KeyAssignment) -> Option<Comm
                 .into(),
             keys: vec![(Modifiers::SUPER, "h".into())],
             args: &[],
-            menubar: &["vc_terminal"],
+            menubar: &["vc-terminal"],
             icon: None,
         },
         SpawnWindow => CommandDef {
@@ -1268,15 +1268,15 @@ pub fn derive_command_from_key_assignment(action: &KeyAssignment) -> Option<Comm
             doc: "Reloads the configuration file".into(),
             keys: vec![(Modifiers::SUPER, "r".into())],
             args: &[],
-            menubar: &["vc_terminal"],
+            menubar: &["vc-terminal"],
             icon: Some("md_reload"),
         },
         QuitApplication => CommandDef {
-            brief: "Quit vc_terminal".into(),
-            doc: "Quits vc_terminal".into(),
+            brief: "Quit vc-terminal".into(),
+            doc: "Quits vc-terminal".into(),
             keys: vec![(Modifiers::SUPER, "q".into())],
             args: &[],
-            menubar: &["vc_terminal"],
+            menubar: &["vc-terminal"],
             icon: Some("oct_stop"),
         },
         MoveTabRelative(-1) => CommandDef {

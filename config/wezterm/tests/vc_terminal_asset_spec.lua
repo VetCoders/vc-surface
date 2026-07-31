@@ -61,22 +61,22 @@ package.path = test_dir
   .. '/../?.lua;'
   .. package.path
 
-describe('vc_terminal bundled asset', function()
+describe('vc-terminal bundled asset', function()
   before_each(function()
     handlers = {}
     _GLOBAL = {}
   end)
 
   it('loads the shared Vibecrafted observability default', function()
-    package.loaded.vc_terminal = nil
-    local vc_terminal = require 'vc_terminal'
-    local config = vc_terminal.apply {}
+    package.loaded.vc-terminal = nil
+    local vc-terminal = require 'vc-terminal'
+    local config = vc-terminal.apply {}
 
     assert.are.equal('Vibecrafted Strict', config.color_scheme)
     assert.is_not_nil(handlers['format-window-title'])
     assert.is_not_nil(handlers['format-tab-title'])
     assert.is_not_nil(handlers['update-right-status'])
     assert.is_not_nil(handlers['augment-command-palette'])
-    assert.are.equal('vc_terminal', handlers['format-window-title']())
+    assert.are.equal('vc-terminal', handlers['format-window-title']())
   end)
 end)
